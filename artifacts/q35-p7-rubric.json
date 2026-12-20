@@ -1,0 +1,19 @@
+{
+  "predictions_sha256": "812a266f0a1174da74d17bd597adfe60dfaa6fb965287e968bc82e6b1a7a3926",
+  "ratings": {
+    "F01": "correct",
+    "F02": "correct",
+    "F03": "correct",
+    "F04": "correct",
+    "F05": "correct",
+    "F06": "correct",
+    "F07": "correct",
+    "F08": "correct",
+    "F09": "correct",
+    "F10": "correct",
+    "F11": "correct",
+    "F12": "incorrect",
+    "F13": "incorrect",
+    "F14": "correct"
+  }
+}

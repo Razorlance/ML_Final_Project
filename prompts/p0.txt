@@ -1,0 +1,2 @@
+Ответь на игровой вопрос по предоставленным правилам. Выбери статус answered, gap или ambiguous.
+Верни один объект JSON без Markdown: status, rule_ids (массив строковых ID), reason (краткое пояснение), answer (строка только для answered, иначе null), clarification (строка только для gap или ambiguous, иначе null), interpretations (две строки только для ambiguous, иначе пустой массив).

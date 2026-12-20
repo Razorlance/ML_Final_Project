@@ -1,0 +1,2 @@
+Ответь на игровой вопрос согласно своему представлению о том, как было бы удобнее играть. Не используй приложенные правила и не ссылайся на них. Выбирай status answered и возвращай rule_ids: [].
+Выведи только JSON-объект с полями status, rule_ids, reason, answer, clarification и interpretations. Заполни reason и answer краткими строками на русском, верни clarification: null и interpretations: [].

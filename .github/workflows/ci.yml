@@ -1,0 +1,98 @@
+name: CI
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+            requirements-mlflow.txt
+      - name: Provision test dependencies
+        id: dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-evidence"
+          sha256sum eval/final-v1.jsonl > "$RUNNER_TEMP/release-evidence/final-eval.sha256"
+          python -m pip install -r requirements-dev.txt -r requirements-mlflow.txt
+      - name: Run API tests with networking disabled
+        id: api
+        run: |
+          sudo unshare --net -- runuser -u "$(id -un)" -- "$(command -v python)" \
+            -m pytest -q tests --junitxml="$RUNNER_TEMP/release-evidence/api.xml"
+      - name: Run synthetic release-gate and local registry tests with networking disabled
+        id: pipeline
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: |
+          offline=(sudo unshare --net -- runuser -u "$(id -un)" -- "$(command -v python)")
+          "${offline[@]}" -c 'import mlflow'
+          "${offline[@]}" -m pytest -q pipeline/test_pipeline.py \
+            --junitxml="$RUNNER_TEMP/release-evidence/pipeline.xml"
+      - name: Replay the selected evaluation if present
+        id: replay
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && hashFiles('artifacts/selected-evaluation.json') != '' }}
+        run: |
+          sudo unshare --net -- runuser -u "$(id -un)" -- "$(command -v python)" \
+            -m pipeline validate --eval eval/final-v1.jsonl --predictions artifacts/selected-evaluation.json \
+            | tee "$RUNNER_TEMP/release-evidence/replay.json"
+      - name: Summarize evidence
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            printf '### Offline test evidence\n\n'
+            printf -- '- Commit: `%s`\n' "$GITHUB_SHA"
+            printf -- '- API and sanitized tracing: `%s`\n' '${{ steps.api.outcome }}'
+            printf -- '- Synthetic gate and local MLflow registry: `%s`\n' '${{ steps.pipeline.outcome }}'
+            printf -- '- Selected evaluation replay (requires a checked-in report): `%s`\n' '${{ steps.replay.outcome }}'
+            printf '\nNo live evaluation, model weights, or release publication was run.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: test-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/release-evidence/
+          if-no-files-found: error
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build service image
+        id: build
+        run: |
+          evidence="$RUNNER_TEMP/image-evidence"
+          mkdir -p "$evidence"
+          docker build --tag "lunar-bell:$GITHUB_SHA" . 2>&1 | tee "$evidence/build.log"
+          docker image inspect --format '{"image_id":{{json .Id}},"os":{{json .Os}},"architecture":{{json .Architecture}}}' \
+            "lunar-bell:$GITHUB_SHA" | tee "$evidence/image.json"
+      - name: Smoke-test the image with networking disabled
+        id: smoke
+        run: |
+          docker run --rm -i --network none --entrypoint python "lunar-bell:$GITHUB_SHA" - \
+            < .github/scripts/smoke_image.py 2>&1 | tee "$RUNNER_TEMP/image-evidence/smoke.log"
+      - name: Summarize container evidence
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            printf '### Container evidence\n\n'
+            printf -- '- Commit: `%s`\n' "$GITHUB_SHA"
+            printf -- '- Build: `%s`\n' '${{ steps.build.outcome }}'
+            printf -- '- Network-isolated smoke: `%s`\n' '${{ steps.smoke.outcome }}'
+            printf '\nThe smoke test does not start an LLM backend or certify release quality.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: image-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/image-evidence/
+          if-no-files-found: error

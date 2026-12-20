@@ -1,0 +1,4 @@
+-r requirements.txt
+mlflow==2.22.0
+SQLAlchemy==2.0.41
+alembic==1.16.1
