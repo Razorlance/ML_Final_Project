@@ -1,5 +1,30 @@
 # Локальная проверка
 
+## Выпуск из чистого клона
+
+Коммит `57a3386b71c7ec2ec8b1f4cd5f9af17cadeda78d` клонирован с GitHub. Новое окружение Python 3.11 установлено по README, прошли 26 тестов, [GitHub Actions](https://github.com/Razorlance/ML_Final_Project/actions/runs/50685974228) завершился успешно. Из клона собран `lunar-bell:57a3386`, ID `sha256:4a9e031195a1377714e0387e807af5b0f9d69123e1d22d8d23cd6f0d6b280d15`.
+
+Airflow run `manual__2026-01-04T00:00:00+00:00`: все четыре задачи и DAG завершились со статусом `success`. MLflow run `531f094364fc4658b5a4cb8318784269`, Registry `lunar-bell` версия `1`, манифест `r1`. Сохранённые ответы воспроизвели хеш смысловой рубрики. Повтор `publish` вернул тот же манифест. p50/p95 живой оценки: 35698/38961 мс. [Минимальный отчёт](selected-evaluation.json) позволяет повторить автоматическую проверку в CI, но не разрешает публикацию.
+
+При запущенных Qwen3.5‑9B и MLflow и настроенном Airflow из README:
+
+```sh
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.precomposeunicode GIT_CONFIG_VALUE_0=false
+export MODEL_BASE_URL=http://127.0.0.1:8083 MLFLOW_TRACKING_URI=http://127.0.0.1:5050
+.venv-airflow/bin/airflow dags test lunar_bell_release 2026-01-04 --conf '{"release_version":"r1","prompt":"p7","model_id":"qwen35-9b-think","weights":"models/Qwen3.5-9B-Q4_K_M.gguf","model_metadata":"modelspec-qwen35.json","runtime":"llama.cpp 1.2.0 Metal reasoning-on budget-1500","max_tokens":2200,"threads":6,"rubric":"artifacts/q35-p7-rubric.json"}'
+```
+
+Первый `export` нужен на macOS с декомпозированным именем исходного DOCX: он нормализует поведение Git для этой команды, не меняя конфиг репозитория. Перед запуском `git status --porcelain` должен быть пуст. Дата в `dags test` служит меткой запуска; для повтора используйте новую дату.
+
+Для `r2` повторён тот же DAG с датой `2026-01-05`, `release_version: r2` и `max_tokens: 2300` вместо 2200. `manual__2026-01-05T00:00:00+00:00` завершился успешно, MLflow run `12dd630b04bf48aa937e30101c65008b`, Registry `lunar-bell/2`. Оба выпуска прошли 12/14 на автоматической и смысловой проверках, 5/5 критических и 2/2 невалидных; хеш предсказаний совпал.
+
+| Проверка на одном образе | `/health` | `/version` | `/ask` после правки | Request ID |
+| --- | --- | --- | --- | --- |
+| Запуск `r2` | `ready` | `r2`, Registry `2` | `answered`, `+2` | `4dcb40e3af7a4aa39ba65173463307f0` |
+| Откат на `r1` | `ready` | `r1`, Registry `1` | `answered`, `+2` | `5c3eebc628e34557acd46f9350d15a69` |
+
+При откате контейнер `r2` остановлен, затем на том же порту запущен контейнер с read-only манифестом `r1`. Веса и версия образа не менялись.
+
 Проверка выполнена на Apple M5 Pro, 24 ГиБ RAM, Python 3.11.18, llama.cpp 1.2.0 (`7b923e60a`), только CPU, 4 потока, один слот. Замер RSS процесса Qwen3 4B во время генерации: 2 845 440 КиБ; загрузка CPU около 396% на macOS. Это разовый замер, не максимум. Подписка и плата за вызов не нужны.
 
 ## Сравнение MLflow
@@ -58,7 +83,7 @@ Experiment `lunar-bell` (`1`); общий eval `final-v1`, SHA-256 `0253023591bf
 {"request_id":"da6f205a8c134dcb912b3ca3107b3343","release_version":"preview-p2","http_status":200,"decision":"answered","error":null,"latency_ms":17716.91,"inference_ms":17712.99,"backend_spans":[{"name":"queue","result":"ok","duration_ms":0.04},{"name":"inference","result":"ok","duration_ms":17712.13},{"name":"validation","result":"ok","duration_ms":0.65}],"input_bytes":197,"output_bytes":550}
 ```
 
-В трассу не попали вопрос, правила, ответ, промпт или скрытые рассуждения. Локально прошли 26 тестов, в том числе с запрещённой IP-сетью. Удалённый GitHub Actions не запускался.
+В трассу не попали вопрос, правила, ответ, промпт или скрытые рассуждения. Локально прошли 26 тестов, в том числе с запрещённой IP-сетью. Результат последующего GitHub Actions указан в разделе выпуска.
 
 ### Сценарии p7
 

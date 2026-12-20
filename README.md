@@ -4,7 +4,7 @@
 
 Путь А из задания: локальная LLM. FastAPI проверяет вход, отправляет его в `llama-server` и проверяет структуру ответа и ссылки. Pipeline `prepare → evaluate → validate → publish` берёт фиксированные входы, записывает результаты в MLflow и экспортирует манифест только после автоматической и смысловой проверки. Airflow запускает те же шаги. Веса и рабочие данные не входят в образ приложения.
 
-Локальный кандидат `p7` на Qwen3.5‑9B прошёл проверку: 12/14 автоматически, 12/14 по смысловой рубрике и 5/5 критических. Базовая версия набрала 4/14. Контейнерный предпросмотр `p7` прошёл все четыре демонстрационных сценария, но ещё не является зарегистрированным выпуском. Результаты и ограничения: [паспорт](project_passport.md), [отчёт локальной проверки](artifacts/local-verification.md).
+Выпуски `r1` и `r2` на Qwen3.5‑9B с промптом `p7` прошли 12/14 автоматически, 12/14 по смысловой рубрике и 5/5 критических. Airflow зарегистрировал обе версии в локальном MLflow Registry из чистого клона. Все четыре демонстрационных сценария прошли в Docker; откат `r2 → r1` проверен живым запросом. Результаты и ограничения: [паспорт](project_passport.md), [отчёт локальной проверки](artifacts/local-verification.md).
 
 ## Окружение
 
@@ -29,7 +29,7 @@ mlflow server --host 127.0.0.1 --port 5050 --workers 1 --backend-store-uri sqlit
 
 ## Оценка и выпуск
 
-Для повторения отдельного эксперимента Qwen3.5‑9B на Apple Silicon понадобятся дополнительные 5,7 ГБ на диске и память под модель. Веса и хеш указаны в [`modelspec-qwen35.json`](modelspec-qwen35.json). В этом эксперименте меняется вся конфигурация: модель, промпт и аппаратное ускорение. Основной CPU-путь выше остаётся доступным.
+Для повторения проверенного выпуска Qwen3.5‑9B на Apple Silicon понадобятся дополнительные 5,7 ГБ на диске и память под модель. Веса и хеш указаны в [`modelspec-qwen35.json`](modelspec-qwen35.json). CPU-путь выше воспроизводит исходные эксперименты, но не проходит порог выпуска.
 
 ```sh
 curl -fL -o models/Qwen3.5-9B-Q4_K_M.gguf https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf
@@ -46,7 +46,7 @@ export MLFLOW_TRACKING_URI=http://127.0.0.1:5050
 python -m pipeline prepare --work-dir .runtime/q35-repeat --release-version q35-repeat \
   --prompt p7 --model-id qwen35-9b-think --weights models/Qwen3.5-9B-Q4_K_M.gguf \
   --runtime 'llama.cpp 1.2.0 Metal reasoning-on budget-1500' \
-  --model-metadata modelspec-qwen35.json --max-tokens 2200
+  --model-metadata modelspec-qwen35.json --max-tokens 2200 --threads 6
 python -m pipeline evaluate --work-dir .runtime/q35-repeat
 python -m pipeline validate --work-dir .runtime/q35-repeat --rubric artifacts/q35-p7-rubric.json
 ```
@@ -66,12 +66,10 @@ python -m pipeline compare --baseline-run BASELINE_RUN_ID --candidate-run CANDID
 В `evaluation.json` есть ответы и детализация автоматической проверки. `validate` возвращает `1`, если порог не достигнут. Сохранённая рубрика `p7` применима только при совпадении хеша ответов. Если хеш отличается, воспользуйтесь `preview` для получения `rubric-template.json`, оцените ответы фактического прогона по [рубрике](eval/rubric.md) и свяжите оценки с его `predictions_sha256`. Для публикации нужен чистый Git checkout, совпадающий с подготовленным снимком.
 
 ```sh
-python -m pipeline preview --work-dir .runtime/p2
-python -m pipeline validate --work-dir .runtime/p2 --rubric .runtime/p2/rubric-template.json
-python -m pipeline publish --work-dir .runtime/p2 --rubric .runtime/p2/rubric-template.json --release-dir .runtime/releases
+python -m pipeline publish --work-dir .runtime/q35-repeat --rubric artifacts/q35-p7-rubric.json --release-dir .runtime/pipeline/releases
 ```
 
-Выход: `.runtime/releases/p2/manifest.json`; версия Registry и run ID видны через `/version`. Повтор с теми же входами не заменяет уже экспортированный выпуск. Не используйте baseline как цель отката, если он не прошёл проверки. Для отката поменяйте `RELEASE_MANIFEST` на ранее прошедшую gate версию, перезапустите сервис и повторите smoke.
+Выход примера: `.runtime/pipeline/releases/q35-repeat/manifest.json`. Версия Registry и run ID видны через `/version`. Повтор с теми же входами не заменяет уже экспортированный выпуск. Ниже для запуска и отката используются `r2` и `r1`, созданные отдельными прогонами Airflow.
 
 ## Airflow
 
@@ -93,7 +91,8 @@ export PIPELINE_ARTIFACT_DIR="$PWD/.runtime/pipeline"
 ## API и Docker
 
 ```sh
-export RELEASE_MANIFEST=.runtime/releases/p2/manifest.json
+export MODEL_BASE_URL=http://127.0.0.1:8083
+export RELEASE_MANIFEST=.runtime/pipeline/releases/r2/manifest.json
 uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000 --no-access-log --log-level info
 ```
 
@@ -110,13 +109,15 @@ done
 ```sh
 docker build -t "lunar-bell:$(git rev-parse --short HEAD)" .
 docker run --rm -p 127.0.0.1:8000:8000 \
-  -e MODEL_BASE_URL=http://host.docker.internal:8081 \
+  -e MODEL_BASE_URL=http://host.docker.internal:8083 \
   -e RELEASE_MANIFEST=/release/manifest.json \
-  -v "$PWD/.runtime/releases/p2:/release:ro" \
+  -v "$PWD/.runtime/pipeline/releases/r2:/release:ro" \
   "lunar-bell:$(git rev-parse --short HEAD)"
 ```
 
-Docker Desktop: модель должна быть доступна на указанном адресе из контейнера. Если подключение к loopback не поддерживается вашей конфигурацией, используйте изолированную сеть с отдельным `llama-server` без публикации его порта. В Colima замените адрес на `http://host.lima.internal:8081` и передайте `--add-host host.lima.internal:host-gateway` в `docker run`. Этот вариант проверен на macOS. Убедитесь, что модель не слушает LAN. Не запускайте контейнер и локальный Uvicorn одновременно на одном порту.
+Для отката остановите `r2` и запустите ту же команду с каталогом `.runtime/pipeline/releases/r1`. Проверьте `/version` (`r1`, Registry `1`), `/health` и `demo-help-after.json` (`answered`, `+2`). Для повторения проверенного DAG используйте команду из [отчёта выпуска](artifacts/local-verification.md).
+
+Docker Desktop: модель должна быть доступна на указанном адресе из контейнера. Если подключение к loopback не поддерживается вашей конфигурацией, используйте изолированную сеть с отдельным `llama-server` без публикации его порта. В Colima замените адрес на `http://host.lima.internal:8083` и передайте `--add-host host.lima.internal:host-gateway` в `docker run`. Этот вариант проверен на macOS. Убедитесь, что модель не слушает LAN. Не запускайте контейнер и локальный Uvicorn одновременно на одном порту.
 
 До выпуска можно проверить только интеграцию в режиме предпросмотра. Следующая команда экспортирует технический манифест из подготовленного снимка, но не обходит gate и не регистрирует выпуск:
 
